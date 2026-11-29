@@ -116,7 +116,7 @@ export function Details() {
       <div><dt>Raw OFF</dt><dd>{number(sample?.sharp.off_mv)} mV</dd></div>
       <div><dt>ON − OFF</dt><dd>{number(sample?.sharp.delta_mv)} mV</dd></div>
       <div><dt>Maximum pulse</dt><dd>{number(sample?.sharp.max_pulse_us,0)} µs</dd></div>
-      <div><dt>Current response</dt><dd>{live.optical}</dd></div>
+      <div><dt>Current response</dt><dd>{live.optical}{live.opticalHeld ? " (last reported)" : ""}</dd></div>
     </dl>
     <Chart title="Raw and filtered optical response" unit="mV" rows={charts.readings}
       series={[{key:'on',label:'Observed ON',colour:forest},{key:'filtered',label:'Filtered ON',colour:sage}]}/></details>

@@ -122,7 +122,7 @@ export function Dashboard() {
         <h2>Sensor response</h2>
         {[
           {label:'Fumes', source:'MQ135 gas response', status:view.fumes, icon:'air' as const},
-          {label:'Dust', source:provisionalDust?'Provisional optical reference':'Sharp optical response', status:dust, icon:'dust' as const},
+          {label:'Dust', source:(provisionalDust?'Provisional optical reference':'Sharp optical response')+(view.opticalHeld?' - Last reported':''), status:dust, icon:'dust' as const},
         ].map(sensor=><div className="response-row" key={sensor.label}>
           <span className="sensor-icon"><Icon name={sensor.icon}/></span>
           <div><h3>{sensor.label}</h3><small>{sensor.source}</small></div>

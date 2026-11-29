@@ -40,7 +40,11 @@ describe('live display gates with synthetic firmware data',()=>{
   it('ages optical observations independently and suppresses unavailable/invalid data',()=>{
     const sample=syntheticLatest()
     expect(statusOf(sample,22500,true).optical).toBe('Warming up')
-    expect(statusOf(sample,22501,true).optical).toBe('Unavailable')
+    expect(statusOf(sample,22501,true)).toMatchObject({optical:'Warming up',opticalHeld:true})
+    expect(statusOf(sample,35001,true).optical).toBe('Unavailable')
+    sample.sample.sharp.valid=false
+    expect(statusOf(sample,20000,true).optical).toBe('Unavailable')
+    sample.sample.sharp.valid=true
     sample.sample.scd40.valid=false
     sample.sample.scd40.control_fresh=false
     expect(statusOf(sample,20000,true)).toMatchObject({co2:null,temp:null,rh:null,humidity:null})
