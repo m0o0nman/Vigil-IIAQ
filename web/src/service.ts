@@ -129,6 +129,24 @@ export async function ingest(store:Store,b:Batch,now=Date.now()){
     now+delay,committed.eligible && revision===committed.view.revision && now+delay<=committed.deadline)
   return {boot_id:b.boot_id,ack_seq:b.records.at(-1)!.seq,mode,fan_cmd,fan_seconds}
 }
+export async function readDemoCalibrationStatus(store:Store){
+  return store.atomic(async tx=>{
+    const control=await tx.read<Control>(viewPath)
+    const session=control?.view.calibration??control?.lastCalibration
+
+    if(!session)return {session:null,status:'idle'}
+
+    const meta=await tx.read<{run?:Run,status:string}>(
+      'calibrations/'+session
+    )
+
+    if(!meta)throw new Failure(404,'Unknown session')
+    if(!meta.run)return {session,status:meta.status}
+
+    return summary(meta.run)
+  })
+}
+
 export async function ownerChange(store:Store, action:string,input:Record<string,unknown>,now=Date.now(),key:string=randomUUID()){
   const id=randomUUID()
   const {view,result}=await store.atomic(async tx=>{

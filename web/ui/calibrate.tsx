@@ -31,7 +31,7 @@ function BreathBreak() {
 }
 
 export function Calibrate() {
-  const {api,calibrating,connected,latest}=useVigil()
+  const {api,calibrating,connected,latest,access}=useVigil()
   const [sensor,setSensor]=useState<Sensor>('occupancy')
   const [restored,setRestored]=useState(false)
   const [confirmed,setConfirmed]=useState(false)
@@ -59,6 +59,7 @@ export function Calibrate() {
   },[api,active,calibrating,refresh])
 
   async function act(action:'start'|'abort',body:object) {
+    if(access!=='owner')return
     const previous=retry.current
     const key=previous?.action===action && JSON.stringify(previous.body)===JSON.stringify(body) ? previous.key : crypto.randomUUID()
     setBusy(true);setError('');setRestored(false)
@@ -82,7 +83,8 @@ export function Calibrate() {
   const previousActive=progress?.sensor && archive.data?.active[progress.sensor]===progress.session
   return <div className="page-section">
     <div className="page-heading"><p className="eyebrow">Sensor setup</p><h1>Calibrate</h1>
-      <p>Give each sensor a stable reference for this room.</p></div>
+      <p>Give each sensor a stable reference for this room.</p>
+      {access==='demo'&&<p className="notice">Demo access: explore calibration without modifying active references.</p>}</div>
     {restored&&<p className="notice" role="status">Previous version restored.</p>}
     <div className="calibration-layout">
       <div className="calibration-main">
@@ -102,7 +104,7 @@ export function Calibrate() {
           </>}
           {!connected && <p className="notice">Live connection lost. Waiting for a backend update.</p>}
           <p className="support" role="status">{step===1?'The backend is waiting for warm-up evidence.':'The backend evaluates stability and quality when the measurement window closes.'}</p>
-          {progress.session&&<button className="button" disabled={busy} onClick={()=>void act('abort',{session:progress.session})}>Abort calibration</button>}
+          {progress.session&&<button className="button" disabled={busy||access!=='owner'} onClick={()=>void act('abort',{session:progress.session})}>Abort calibration</button>}
         </section>:<>
           {terminal&&<section className="light-panel outcome" aria-live="polite">
             <p className="eyebrow">Calibration result</p>
@@ -132,7 +134,7 @@ export function Calibrate() {
             {latest&&<p className="support">Reported version · {latest.versions.split(';').find(value=>value.startsWith(sensor+'='))?.split('=')[1]??'Unavailable'}</p>}
             <label className="checkbox"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
               <span>I’ve confirmed the room is empty and its airflow is stable.</span></label>
-            <button className="button primary" disabled={!confirmed || busy || !readyToStart}>{busy?'Sending…':terminal&&progress.status==='failed'?'Retry calibration':terminal?'Start another calibration':'Start calibration'}</button>
+            <button className="button primary" disabled={!confirmed || busy || !readyToStart || access!=='owner'}>{busy?'Sending…':terminal&&progress.status==='failed'?'Retry calibration':terminal?'Start another calibration':'Start calibration'}</button>
           </form>
         </>}
         {error&&<p role="alert" className="notice">{error}</p>}

@@ -27,26 +27,26 @@ export function useRead<T>(path: string | null) {
 }
 
 export function Download({id,label='Download CSV'}: {id:string,label?:string}) {
-  const {download}=useVigil()
+  const {download,access}=useVigil()
   const [pending,setPending]=useState(false)
   const [error,setError]=useState(false)
   return <div>
-    <button className="button" disabled={pending} onClick={async()=>{
+    <button className="button" disabled={pending||access!=='owner'} onClick={async()=>{
       setPending(true);setError(false)
       try{await download(id)}catch{setError(true)}finally{setPending(false)}
-    }}><Icon name="download"/>{pending?'Preparing CSV…':label}</button>
+    }}><Icon name="download"/>{access==='demo'?'CSV export (owner only)':pending?'Preparing CSV…':label}</button>
     {error&&<p role="alert">CSV download failed. Try again.</p>}
   </div>
 }
 
 export function Restore({model,version,onRestored}: {model:string,version:string,onRestored:()=>void}) {
-  const {api}=useVigil()
+  const {api,access}=useVigil()
   const dialog=useRef<HTMLDialogElement>(null)
   const key=useRef('')
   const [pending,setPending]=useState(false)
   const [error,setError]=useState('')
   return <div>
-    <button className="button" onClick={()=>{
+    <button className="button" disabled={access!=='owner'} onClick={()=>{
       key.current=crypto.randomUUID()
       setError('');dialog.current?.showModal()
     }}>Restore previous calibration</button>

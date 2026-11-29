@@ -37,7 +37,7 @@ function Login() {
   }
   return <div className="entry-layout">
     <div className="entry-copy">
-      <p className="eyebrow"><Icon name="account" /> Owner access</p><h1>Sign in to VIGIL</h1>
+      <p className="eyebrow"><Icon name="account" /> Authorized access</p><h1>Sign in to VIGIL</h1>
       <form className="form-stack" onSubmit={submit}>
         <label>Email<input name="email" type="email" autoComplete="username" required /></label>
         <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
@@ -62,13 +62,14 @@ export function Frame({ children }: { children: ReactNode }) {
       <Link href="/" className="brand" aria-label="VIGIL home" aria-current={path==='/'?'page':undefined}>
         <Image loading="eager" unoptimized src="/brand/editorial/signature.png" width={280} height={124} alt="VIGIL" />
       </Link>
-      {access === 'owner' && <>
+      {(access === 'owner' || access === 'demo') && <>
         <nav aria-label="Main navigation" className="navigation" style={{'--tab': Math.max(0, index)} as CSSProperties}>
           <span className="nav-indicator" data-visible={index >= 0} aria-hidden="true" />
           {destinations.map(item => <Link key={item.path} href={item.path}
             aria-current={path === item.path ? 'page' : undefined}>{item.label}</Link>)}
         </nav>
         <div className="header-tools">
+          {access==='demo'&&<span className="support">Demo · View only</span>}
           <span className="connection"><i className="signal" data-live={live.deviceLive} />
             {!liveReady ? 'Connecting…' : liveError ? 'Live feed unavailable' : live.connection}</span>
           <details className="account" key={path}><summary aria-label="Account menu"><Icon name="account"/></summary>
@@ -79,10 +80,10 @@ export function Frame({ children }: { children: ReactNode }) {
     </header>
     {accountError && <p className="notice" role="alert">{accountError}</p>}
     <main id="content" key={path + access} tabIndex={-1}>
-      {access === 'owner' ? children : access === 'signed-out' ? <Login/> :
+      {(access === 'owner' || access === 'demo') ? children : access === 'signed-out' ? <Login/> :
         <div className="entry-layout"><div className="entry-copy">
           <h1>{{
-            loading:'Opening VIGIL…', checking:'Checking owner access…', unauthorized:'Owner access required',
+            loading:'Opening VIGIL…', checking:'Checking account access…', unauthorized:'Authorized access required',
             unavailable:'VIGIL is temporarily unavailable', unconfigured:'VIGIL setup required',
           }[access]}</h1>
           {['loading','checking'].includes(access) && <div className="skeleton" aria-hidden="true" />}

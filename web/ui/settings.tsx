@@ -8,12 +8,12 @@ import { useVigil } from './live'
 const names:Record<string,string>={occupancy:'Occupancy',mq135:'Fumes',sharp:'Dust',forecast:'CO₂ forecast'}
 
 export function Settings() {
-  const {signOut,calibrating}=useVigil()
+  const {signOut,calibrating,access}=useVigil()
   const {data,error,pending,reload}=useRead<CalibrationArchive>('/api/calibrate/status?view=history')
   const [restored,setRestored]=useState(false)
   const [failed,setFailed]=useState(false)
   return <div className="page-section">
-    <div className="page-heading"><p className="eyebrow">Owner controls</p><h1>Settings</h1>
+    <div className="page-heading"><p className="eyebrow">{access==='demo'?'Demo settings':'Owner controls'}</p><h1>Settings</h1>
       <div className="actions">
         <Link className="button primary" href="/calibrate">{calibrating?'Resume calibration':'Calibrate'}</Link>
         <button className="button" onClick={()=>void signOut().catch(()=>setFailed(true))}>Sign out</button>

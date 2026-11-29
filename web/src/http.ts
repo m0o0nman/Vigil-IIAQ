@@ -1,7 +1,7 @@
 import {createHash,timingSafeEqual} from 'node:crypto'
 import {firebaseStore,verify,history,calibrationCsv} from './firebase'
 import {telemetryColumns,telemetryCells,csvLine} from './export'
-import {ingest,ownerChange} from './service'
+import {ingest,ownerChange,readDemoCalibrationStatus} from './service'
 import {check,Failure,object,parseBatch} from './protocol'
 import {readAnalytics,readCalibrations} from './readback'
 import type {Store} from './store'
@@ -19,14 +19,21 @@ async function body(r:Request){
     n+=value.length;if(n>32768){await reader.cancel();throw new Failure(413,'Request too large')}chunks.push(value)}
   try{return JSON.parse(Buffer.concat(chunks).toString('utf8'))}catch{throw new Failure(400,'Invalid JSON')}
 }
-export async function owner(r:Request,auth=verify){
+export async function accessRole(r:Request,auth=verify){
   const uid=process.env.VIGIL_OWNER_UID
   if(!uid)throw new Failure(503,'Owner configuration unavailable')
   const token=r.headers.get('authorization')?.match(/^Bearer (\S+)$/)?.[1]
   if(!token)throw new Failure(401,'Authentication required')
   let actual:string
   try{actual=await auth(token)}catch{throw new Failure(401,'Invalid identity')}
-  if(actual!==uid)throw new Failure(403,'Owner required')
+  if(actual===uid)return 'owner' as const
+  if(actual===process.env.VIGIL_DEMO_UID)return 'demo' as const
+  throw new Failure(403,'Authorized account required')
+}
+
+export async function owner(r:Request,auth=verify){
+  if(await accessRole(r,auth)!=='owner')
+    throw new Failure(403,'Owner required')
 }
 export async function ingestRoute(r:Request,store:Store=firebaseStore){
   try{
@@ -39,8 +46,20 @@ export async function ingestRoute(r:Request,store:Store=firebaseStore){
 }
 export async function ownerRoute(r:Request,action:string,store:Store=firebaseStore,auth=verify){
   try{
-    await owner(r,auth)
+    const role=await accessRole(r,auth)
     const query=new URL(r.url).searchParams
+
+    if(role==='demo' && (action!=='status'||r.method!=='GET'))
+      throw new Failure(403,'Demo account is read-only')
+
+    if(action==='status' && query.get('view')==='access')
+      return json({role})
+
+    if(role==='demo' && query.get('view')!=='history'){
+      if(query.has('session'))
+        throw new Failure(403,'Owner required')
+      return json(await readDemoCalibrationStatus(store))
+    }
     if(action==='status' && query.get('view')==='history')return json(await readCalibrations())
     const selected=query.get('session')
     const data=action==='status'?(selected?{session:selected}:{}):await body(r)
@@ -55,14 +74,18 @@ export async function ownerRoute(r:Request,action:string,store:Store=firebaseSto
     return json(await ownerChange(store,action,data,Date.now(),key))
   }catch(e){return failed(e)}
 }
-export async function exportRoute(r:Request,session:string){
+export async function exportRoute(r:Request,session:string,auth=verify,analytics=readAnalytics){
   try{
-    await owner(r)
+    const role=await accessRole(r,auth)
+    if(role==='demo' && (
+      r.method!=='GET' ||
+      new URL(r.url).searchParams.get('view')!=='analytics'
+    ))throw new Failure(403,'Owner required')
     const boot=/^[0-9a-f]{32}$/.test(session)
     check(boot||/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(session),'Invalid session')
     if(new URL(r.url).searchParams.get('view')==='analytics'){
       check(boot,'Device session required')
-      return json(await readAnalytics(session))
+      return json(await analytics(session))
     }
     async function* telemetry(){
       const data=history(session)

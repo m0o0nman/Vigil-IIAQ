@@ -11,7 +11,7 @@ import { modes, reasons, recentRows, statusOf } from './state'
 
 type Mode=keyof typeof modes
 export function FanControl({enabled}: {enabled:boolean}) {
-  const {latest,requested,now,api}=useVigil()
+  const {latest,requested,now,api,access}=useVigil()
   const [sending,setSending]=useState(false)
   const [pending,setPending]=useState<{mode:Mode,seq:number,boot:string,until:number}|null>(null)
   const [error,setError]=useState('')
@@ -22,7 +22,7 @@ export function FanControl({enabled}: {enabled:boolean}) {
   const actual=enabled && latest ? latest.sample : null
 
   async function send(mode:Mode,key:string=crypto.randomUUID()) {
-    if(sending)return
+    if(sending||access!=='owner')return
     setSending(true);setError('');setFailed(null)
     try {
       await api('/api/command',{mode},key)
@@ -40,11 +40,12 @@ export function FanControl({enabled}: {enabled:boolean}) {
       {actual?.local_override && <p className="notice">Local CO₂ safety takes precedence over your requested mode.</p>}
     </div>
     <div className="fan-actions">
+      {access==='demo'&&<p className="support">Demo: live fan status. Owner control only.</p>}
       <p className="mode-label">Requested mode <strong>{expired?'Freshen expired':requested?modes[requested.mode]:'Unavailable'}</strong></p>
       <div className="segmented" aria-label="Request fan mode">
         {(Object.entries(modes) as [Mode,string][]).map(([mode,label])=>
           <button type="button" key={mode} aria-pressed={!expired && requested?.mode===mode}
-            disabled={sending} onClick={()=>void send(mode)}>{label}</button>)}
+            disabled={sending||access!=='owner'} onClick={()=>void send(mode)}>{label}</button>)}
       </div>
       <p className="support" role="status">{sending?'Sending request…':waiting?`${modes[pending.mode]} requested. Waiting for device telemetry.`
         :pending&&!updated?'No newer device report yet.'

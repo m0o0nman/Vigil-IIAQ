@@ -1,1 +1,18 @@
-{"rules":{".read":false,".write":false,"live":{".read":"auth != null && auth.uid === root.child('access/owner').val()"},"state":{".read":"auth != null && auth.uid === root.child('access/owner').val()"},"buffer":{".read":"auth != null && auth.uid === root.child('access/owner').val()"},"command":{".read":"auth != null && auth.uid === root.child('access/owner').val()"}}}
+{
+    "rules":  {
+                  ".read":  false,
+                  "state":  {
+                                ".read":  "auth != null \u0026\u0026 (auth.uid === root.child(\u0027access/owner\u0027).val() || auth.uid === \u0027e6b7S8j3q3RvFuxyAVps3AV0X733\u0027)"
+                            },
+                  "buffer":  {
+                                 ".read":  "auth != null \u0026\u0026 (auth.uid === root.child(\u0027access/owner\u0027).val() || auth.uid === \u0027e6b7S8j3q3RvFuxyAVps3AV0X733\u0027)"
+                             },
+                  "command":  {
+                                  ".read":  "auth != null \u0026\u0026 (auth.uid === root.child(\u0027access/owner\u0027).val() || auth.uid === \u0027e6b7S8j3q3RvFuxyAVps3AV0X733\u0027)"
+                              },
+                  ".write":  false,
+                  "live":  {
+                               ".read":  "auth != null \u0026\u0026 (auth.uid === root.child(\u0027access/owner\u0027).val() || auth.uid === \u0027e6b7S8j3q3RvFuxyAVps3AV0X733\u0027)"
+                           }
+              }
+}

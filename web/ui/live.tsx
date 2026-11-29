@@ -33,7 +33,7 @@ async function request(user: User, url: string, body?: object, key?: string) {
   return response
 }
 
-type Access = 'loading'|'signed-out'|'checking'|'owner'|'unauthorized'|'unavailable'|'unconfigured'
+type Access = 'loading'|'signed-out'|'checking'|'owner'|'demo'|'unauthorized'|'unavailable'|'unconfigured'
 export type VigilState = {
   access: Access
   recent: Projection['buffer'] | null
@@ -92,8 +92,13 @@ export function VigilProvider({children}: {children: ReactNode}) {
     if (!user) return
     let active = true
     setAccess('checking')
-    request(user, '/api/calibrate/status').then(() => {
-      if (active) setAccess('owner')
+    request(user, '/api/calibrate/status?view=access')
+      .then(response=>response.json())
+      .then((result:{role?:Access}) => {
+        if(active)setAccess(
+          result.role==='owner'||result.role==='demo'
+            ? result.role : 'unauthorized'
+        )
     }, (error: unknown) => {
       if (active) setAccess(error instanceof RequestError && [401,403].includes(error.status) ? 'unauthorized' : 'unavailable')
     })
@@ -101,7 +106,7 @@ export function VigilProvider({children}: {children: ReactNode}) {
   }, [user, attempt])
 
   useEffect(() => {
-    if (access !== 'owner' || !app) return
+    if ((access !== 'owner' && access !== 'demo') || !app) return
     const db = getDatabase(app)
     const unsubscribe = [
       onValue(ref(db, '.info/connected'), snapshot => setConnected(snapshot.val() === true)),
@@ -122,13 +127,18 @@ export function VigilProvider({children}: {children: ReactNode}) {
   }, [access, app])
 
   useEffect(() => {
-    if (access !== 'owner' || !app || path !== '/breathe') return
+    if ((access !== 'owner' && access !== 'demo') || !app || path !== '/breathe') return
     const stop = onValue(ref(getDatabase(app), 'buffer'), snapshot => setRecent(snapshot.val()), () => setRecent(null))
     return () => { stop(); setRecent(null) }
   }, [access, app, path])
 
   const api = useCallback(async <T,>(path: string, body?: object, key?: string): Promise<T> => {
-    if (!user || access !== 'owner') throw new Error('Owner sign-in is required.')
+    if(!user || (access!=='owner' && access!=='demo'))
+      throw new Error('Authorized sign-in is required.')
+
+    if(access==='demo' && body!==undefined)
+      throw new Error('Demo account is read-only.')
+
     return await (await request(user, path, body, key)).json() as T
   }, [user, access])
 
