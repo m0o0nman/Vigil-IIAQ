@@ -9,6 +9,7 @@ import {approved,type Specs} from './models'
 import {decision,initial,metrics,process,type Result,type State,type Mode} from './engine'
 import {check,elapsed,Failure,type Batch} from './protocol'
 import {blank,type Store,type Tx,type Projection} from './store'
+import {FAN_REQUEST_PATH,parseFanRequest,deliverable} from './fan-mailbox'
 const viewPath='system/projection'
 export const modelNames=Object.keys(approved) as (keyof Specs)[]
 
@@ -40,7 +41,7 @@ function storeControl(tx:Tx,c:Control){
   if(Buffer.byteLength(JSON.stringify(c))>750000)throw new Failure(413,'Working state exceeds storage budget')
   tx.put(viewPath,c)
 }
-export async function ingest(store:Store,b:Batch,now=Date.now()){
+export async function ingest(store:Store,b:Batch,now=Date.now(),recoverHistory=true){
   const started=Date.now()
   const committed=await store.atomic(async tx=>{
     const control=await tx.read<Control>(viewPath)??emptyControl()
@@ -65,6 +66,7 @@ export async function ingest(store:Store,b:Batch,now=Date.now()){
     if(last.seq>s.seq){
       if(b.dropped_total<s.drops)throw new Failure(409,'Overflow counter regressed')
       const {specs,versions,anchor}=control.bundle??=await load(tx)
+      const previousOpen=session.open
       const accepted:Result[]=[]
       for(const r of b.records){
         if(r.seq<=s.seq)continue
@@ -87,7 +89,9 @@ export async function ingest(store:Store,b:Batch,now=Date.now()){
       const canPromote=!view.boot || view.boot===b.boot_id ||
         (!!prior && !session.retired && session.seenAt>=view.observed && now-view.observed>15000)
       const fresh=b.command_eligible && offset-s.offset<=15000 && !session.retired && canPromote
+      console.log(`[VIGIL-FRESH] Seq=${last.seq} Eligible=${b.command_eligible} Lag=${Math.max(0,offset-s.offset)}ms Promote=${canPromote} Fresh=${fresh}`)
       if(fresh && latest){
+        const previousLive=view.boot===b.boot_id?view.latest:null
         if(view.boot!==b.boot_id){
           if(view.boot){
             const oldPath='sessions/'+view.boot
@@ -96,6 +100,54 @@ export async function ingest(store:Store,b:Batch,now=Date.now()){
           }
           view.buffer={};view.boot=b.boot_id
         }
+        if (recoverHistory &&
+            accepted[0].sample.seq >
+              (previousLive?.sample.seq ?? 0)+1) {
+
+          const end = latest.capture_ms
+          const start = Math.max(0,end-300000)
+
+          const restore = (minute:Minute|null|undefined) => {
+            if (!minute) return
+
+            for (const result of Object.values(minute.rows)) {
+              const seq = result.sample.seq
+              const t = result.capture_ms
+
+              if (t<start || t>end ||
+                  seq>latest!.sample.seq ||
+                  result.versions!==latest!.versions ||
+                  String(seq) in view.buffer)
+                continue
+
+              view.buffer[String(seq)] = {
+                t,
+                ppm:result.sample.scd40.control_fresh
+                  ? result.sample.scd40.co2_ppm
+                  : null,
+                fan:result.sample.fan_on
+              }
+            }
+          }
+
+          restore(previousOpen)
+          restore(session.open)
+
+          for (
+            let minute=Math.floor(start/60000);
+            minute<=Math.floor(end/60000);
+            minute++
+          ) {
+            if (minute===previousOpen?.minute ||
+                minute===session.open?.minute)
+              continue
+
+            restore(await tx.read<Minute>(
+              path+'/minutes/'+minute
+            ))
+          }
+        }
+
         view.latest=latest;view.observed=s.time+s.offset;view.drops=s.drops;view.gaps=s.gaps
         for(const result of accepted){
           view.buffer[String(result.sample.seq)]={t:result.capture_ms,ppm:result.sample.scd40.control_fresh?result.sample.scd40.co2_ppm:null,fan:result.sample.fan_on}
@@ -123,7 +175,11 @@ export async function ingest(store:Store,b:Batch,now=Date.now()){
     }
     return {view,eligible:false,deadline:0}
   })
+  const atomicMs=Date.now()-started
+  console.log(`[VIGIL-PERF] Seq=${b.records.at(-1)!.seq} Firestore=${atomicMs}ms Publish=START`)
+  const publishStart=Date.now()
   const revision=await store.publish(committed.view)
+  console.log(`[VIGIL-PERF] Seq=${b.records.at(-1)!.seq} Firestore=${atomicMs}ms RTDB=${Date.now()-publishStart}ms Total=${Date.now()-started}ms Eligible=${committed.eligible}`)
   const delay=Math.max(0,Date.now()-started)
   const {mode,fan_cmd,fan_seconds}=decision(committed.view.command,committed.view.latest,
     now+delay,committed.eligible && revision===committed.view.revision && now+delay<=committed.deadline)
@@ -180,7 +236,7 @@ export async function ownerChange(store:Store, action:string,input:Record<string
       check(typeof input.mode==='string'&&['auto','off','freshen'].includes(input.mode),'Invalid mode')
       const mode=input.mode as Mode
       view.command={mode,expires:0}
-      tx.put('system/fan-request',{
+      tx.put(FAN_REQUEST_PATH,{
         id,mode,issuedAt:now,expires:view.command.expires
       })
       result=view.command
@@ -215,4 +271,71 @@ export async function ownerChange(store:Store, action:string,input:Record<string
   })
   await store.publish(view)
   return result
+}
+
+
+/**
+ * Import an authenticated cloud command into the local
+ * controller. Keep the original absolute expiry.
+ */
+export async function applyRemoteFan(
+  store: Store,
+  input: unknown,
+  now = Date.now()
+): Promise<boolean> {
+
+  const request = parseFanRequest(input)
+
+  if (!request || !deliverable(request,now))
+    return false
+
+  const committed = await store.atomic(async tx => {
+
+    const control = await tx.read<Control>(viewPath)
+    const previousRaw = await tx.read<unknown>(
+      FAN_REQUEST_PATH
+    )
+
+    if (!control || control.view.calibration)
+      return null
+
+    const previous = parseFanRequest(previousRaw)
+
+    if (previousRaw !== null && !previous)
+      throw new Error('Invalid local fan request state')
+
+    // Local or previously imported newer commands win.
+    // Repeated delivery cannot renew a lease.
+    if (previous &&
+        (request.id === previous.id ||
+         request.issuedAt <= previous.issuedAt))
+      return null
+
+    const view = control.view
+
+    view.command = {
+      mode: request.mode,
+      expires: request.expires
+    }
+
+    view.reason = decision(
+      view.command,
+      view.latest,
+      now,
+      now-view.observed <= 15000
+    ).reason
+
+    view.revision++
+
+    tx.put(FAN_REQUEST_PATH,request)
+    storeControl(tx,control)
+
+    return view
+  })
+
+  if (!committed) return false
+
+  await store.publish(committed)
+
+  return true
 }

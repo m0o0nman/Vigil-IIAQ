@@ -147,3 +147,163 @@ it('isolates historical status lookups from a new active session',async()=>{
   expect(result).toMatchObject({session,status:'aborted'})
   expect(db.view!.calibration).not.toBeNull()
 })
+
+
+// ===== VIGIL MQ135 RATIO REGRESSION =====
+// Synthetic tests only; no physical sensor is exercised.
+
+import {evaluate,newRun} from '../src/quality'
+import {gasStep,gasState,signature} from '../src/models'
+
+function mqRatioRun(values:number[]){
+  const run=newRun('ratio-test','mq135',0,null,'v0',true)
+
+  run.rs=[...values]
+  run.co2=Array(values.length).fill(515)
+  run.temps=Array(values.length).fill(25)
+  run.humidity=Array(values.length).fill(75)
+
+  run.firstScd=1000
+  run.lastScd=61000
+  run.observations=61
+
+  return run
+}
+
+it('MQ ratio: accepts a stable 25 kOhm reference',()=>{
+  const run=mqRatioRun(Array(13).fill(25))
+
+  evaluate(run,approved,null)
+
+  expect(run.stage,run.reason).toBe('passed')
+  expect(run.candidate!.r0).toBe(25)
+  expect(run.candidate!.x0).toBeCloseTo(0)
+  expect(run.gates.resistance_ratio.ok).toBe(true)
+  expect(run.gates.reference_scale_kohm.ok).toBe(true)
+
+  expect(run.warnings.some(w=>
+    w.includes('historical training range')
+  )).toBe(true)
+})
+
+it('MQ ratio: large previous-reference change is warning only',()=>{
+  const run=mqRatioRun(Array(13).fill(25))
+
+  const old={
+    r0:4,x0:0,t0:25,h0:75,
+    model_sig:signature()
+  }
+
+  evaluate(run,approved,old)
+
+  expect(run.stage,run.reason).toBe('passed')
+  expect(run.warnings.some(w=>
+    w.includes('changed substantially')
+  )).toBe(true)
+})
+
+it('MQ ratio: rejects unstable resistance',()=>{
+  const run=mqRatioRun([
+    ...Array(12).fill(25),35
+  ])
+
+  evaluate(run,approved,null)
+
+  expect(run.stage).toBe('failed')
+  expect(run.gates.resistance_ratio.ok).toBe(false)
+})
+
+it('MQ ratio: rejects invalid resistance values',()=>{
+  for(const bad of [0,-1,NaN,Infinity]){
+    const run=mqRatioRun([
+      ...Array(12).fill(25),bad
+    ])
+
+    evaluate(run,approved,null)
+
+    expect(run.stage).toBe('failed')
+    expect(run.gates.reference_scale_kohm.ok).toBe(false)
+  }
+})
+
+it('MQ ratio: model is invariant to proportional resistance scaling',()=>{
+  const a=gasState()
+  const b=gasState()
+
+  const anchorA={
+    r0:5,x0:0,t0:25,h0:75,
+    model_sig:signature()
+  }
+
+  const anchorB={...anchorA,r0:25}
+
+  for(let i=0;i<12;i++){
+    const now=700000+i*5000
+    const seq=i+1
+
+    const outA=gasStep(a,now,seq,0,4,25,75,anchorA)
+    const outB=gasStep(b,now,seq,0,20,25,75,anchorB)
+
+    expect(outA).toEqual(outB)
+  }
+})
+
+it('MQ ratio: detects genuine gas anomalies with R0 of 25 kOhm',()=>{
+  const st=gasState()
+
+  const anchor={
+    r0:25,x0:0,t0:25,h0:75,
+    model_sig:signature()
+  }
+
+  // Establish normal observations.
+  for(let i=0;i<12;i++){
+    const out=gasStep(
+      st,700000+i*5000,i+1,0,25,25,75,anchor
+    )
+
+    expect(out.alert).toBe(false)
+  }
+
+  // Simulate a sustained resistance decrease.
+  let detected=false
+
+  for(let i=12;i<32;i++){
+    const out=gasStep(
+      st,700000+i*5000,i+1,0,10,25,75,anchor
+    )
+
+    expect(out.status).not.toBe('BASELINE_REQUIRED')
+
+    if(out.alert)detected=true
+  }
+
+  expect(detected).toBe(true)
+})
+
+it('MQ ratio: completes calibration and activates a 25 kOhm anchor',async()=>{
+  const {db,session}=await setup('mq135')
+
+  await feed(db,2,126,b=>{
+    for(const r of b.records){
+      for(const m of [r.mq135,r.mq_at_scd]){
+        Object.assign(m,{
+          rs_kohm:25,
+          ao_v:5/26,
+          gpio_v:2.5/26,
+          adc_raw:100
+        })
+      }
+    }
+  })
+
+  const run=state(db,session)
+
+  expect(run.stage,run.reason).toBe('passed')
+  expect(run.candidate!.r0).toBe(25)
+  expect(db.docs['models/mq135']).toEqual({active:session})
+  expect(db.view!.latest?.gas?.status)
+    .not.toBe('BASELINE_REQUIRED')
+})
+
+// ===== END MQ135 RATIO REGRESSION =====

@@ -2,6 +2,7 @@
 #include <Wire.h>
 #include <SensirionI2cScd4x.h>
 #include <esp_adc_cal.h>
+#include <driver/adc.h>
 // Acquisition port from inputs/code/VIGIL_Phase3_Fixed.ino:18-19,30-31,146-199,285-291,338-350.
 constexpr int SDA_PIN=21,SCL_PIN=22,MQ_PIN=34,DUST_PIN=35,LED_PIN=27,FAN_PIN=25;
 constexpr float MQ_VCC=5.0f,MQ_RL=1.0f,DIVIDER=2.0f,DUST_LOW=1015.76f;
@@ -34,6 +35,8 @@ void adcWorker(void*){
   uint32_t next=micros()+DUST_PERIOD_US,seq=0,mqSeq=0;
   uint16_t count=0,bad=0,missed=0,good=0,offGood=0,minP=65535,maxP=0;
   float onSum=0,offSum=0;
+  int offMin=4095,offMax=0,onMin=4095,onMax=0;
+  unsigned offZero=0,offFull=0;
   uint32_t mqRawSum=0,mqMvSum=0;uint8_t mqN=0;bool mqHighRange=false;
   analogSetPinAttenuation(MQ_PIN,ADC_0db);(void)analogRead(MQ_PIN);
   for(;;){
@@ -43,15 +46,21 @@ void adcWorker(void*){
     uint32_t nowUs=micros();uint32_t late=nowUs-next;
     if(late>=DUST_PERIOD_US){uint32_t skipped=late/DUST_PERIOD_US;missed=(uint16_t)(skipped>65535UL-missed?65535UL:missed+skipped);next+=skipped*DUST_PERIOD_US;}
     next+=DUST_PERIOD_US;
-    int offRaw=analogRead(DUST_PIN);
+    int offRaw=adc1_get_raw(ADC1_CHANNEL_7);
     digitalWrite(LED_PIN,HIGH);uint32_t start=micros();
     while((uint32_t)(micros()-start)<DUST_SAMPLE_US){}
-    uint32_t sampleAt=micros()-start;int onRaw=analogRead(DUST_PIN);
+    uint32_t sampleAt=micros()-start;int onRaw=adc1_get_raw(ADC1_CHANNEL_7);
     while((uint32_t)(micros()-start)<DUST_PULSE_US){}
     digitalWrite(LED_PIN,LOW);uint32_t width=micros()-start;
     if(width<minP)minP=(uint16_t)width; if(width>maxP)maxP=(uint16_t)(width>65535UL?65535UL:width);
     bool goodOn=onRaw>0&&onRaw<4095&&width>=300&&width<=340&&sampleAt>=280&&sampleAt<=300;
     if(goodOn){onSum+=DIVIDER*esp_adc_cal_raw_to_voltage(onRaw,&dustCal);good++;}else bad++;
+    if(offRaw<offMin)offMin=offRaw;
+    if(offRaw>offMax)offMax=offRaw;
+    if(onRaw<onMin)onMin=onRaw;
+    if(onRaw>onMax)onMax=onRaw;
+    if(offRaw==0)offZero++;
+    if(offRaw==4095)offFull++;
     if(offRaw>0&&offRaw<4095){offSum+=DIVIDER*esp_adc_cal_raw_to_voltage(offRaw,&dustCal);offGood++;}
     count++;
     if(count==100){
@@ -59,6 +68,12 @@ void adcWorker(void*){
       d.rejected=bad;d.missed=missed;d.minPulse=minP;d.maxPulse=maxP;
       d.valid=good>=95&&missed==0&&isfinite(d.on)&&d.on>=DUST_LOW*.5f;
       capture(d);
+
+      // Timing-critical worker: no blocking serial diagnostics.
+
+      offMin=onMin=4095;
+      offMax=onMax=0;
+      offZero=offFull=0;
       count=bad=missed=good=offGood=maxP=0;minP=65535;onSum=offSum=0;
     }
     // Same original two-range MQ method, spread across dust periods.
@@ -88,7 +103,8 @@ bool beginSensors() {
   delay(500); // Original boot settling delay, F340.
   pinMode(MQ_PIN,INPUT);pinMode(DUST_PIN,INPUT);analogReadResolution(12);
   analogSetPinAttenuation(DUST_PIN,ADC_11db);analogSetPinAttenuation(MQ_PIN,ADC_0db);
-  (void)analogRead(DUST_PIN);
+  adc_power_acquire();
+  (void)adc1_get_raw(ADC1_CHANNEL_7);
   esp_adc_cal_characterize(ADC_UNIT_1,ADC_ATTEN_DB_11,ADC_WIDTH_BIT_12,1100,&dustCal);
   Wire.begin(SDA_PIN,SCL_PIN);Wire.setClock(100000);scd40.begin(Wire,0x62);
   scd40.stopPeriodicMeasurement();delay(500);scdInit=scd40.startPeriodicMeasurement()==0;
