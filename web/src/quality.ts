@@ -53,10 +53,15 @@ export function evaluate(run:Run,specs:Specs,oldAnchor:Anchor|null){
     const r0=median(run.rs),x0=median(run.rs.map(rs=>Math.log(r0/rs)))
     const ratio=Math.max(...run.rs)/Math.min(...run.rs)
     gate('resistance_ratio',ratio<=7.1539/6.4582,ratio)
-    gate('reference_scale_kohm',within(r0,1.93455,9.7021),r0)
+    gate('reference_scale_kohm',Number.isFinite(r0)&&r0>0&&Number.isFinite(x0)&&run.rs.every(rs=>Number.isFinite(rs)&&rs>0),r0)
+    if(Number.isFinite(r0)&&r0>0&&!within(r0,1.93455,9.7021)){
+      run.warnings.push('MQ reference outside historical training range; review sensor conditions and resistance scale')
+    }
     if(oldAnchor?.r0 && oldAnchor.r0>0 && oldAnchor.x0!==null && oldAnchor.t0!==null && oldAnchor.h0!==null && oldAnchor.model_sig===signature() && within(oldAnchor.t0,20.5,28) && within(oldAnchor.h0,63,95)){
       const change=Math.max(r0/oldAnchor.r0,oldAnchor.r0/r0)
-      gate('previous_reference_ratio',change<=9.7021/1.93455,change)
+      if(change>9.7021/1.93455){
+        run.warnings.push('MQ reference changed substantially from previous calibration; review reference consistency')
+      }
       run.comparison={r0_delta:r0-oldAnchor.r0,x0_delta:x0-oldAnchor.x0,t0_delta:median(run.temps)-oldAnchor.t0,rh0_delta:median(run.humidity)-oldAnchor.h0}
     }else run.warnings.push('No accepted prior MQ anchor for comparison')
     run.candidate={r0,x0,t0:median(run.temps),h0:median(run.humidity),model_sig:signature()}

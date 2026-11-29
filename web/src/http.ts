@@ -1,3 +1,4 @@
+import {localPilotCommand} from './local-shadow'
 import {createHash,timingSafeEqual} from 'node:crypto'
 import {firebaseStore,verify,history,calibrationCsv} from './firebase'
 import {telemetryColumns,telemetryCells,csvLine} from './export'
@@ -28,18 +29,27 @@ export async function owner(r:Request,auth=verify){
   try{actual=await auth(token)}catch{throw new Failure(401,'Invalid identity')}
   if(actual!==uid)throw new Failure(403,'Owner required')
 }
-export async function ingestRoute(r:Request,store:Store=firebaseStore){
+export async function ingestRoute(r:Request,store:Store=firebaseStore,observe?:(batch:import("./protocol").Batch)=>Promise<void>,accept?:(batch:import("./protocol").Batch)=>Promise<Awaited<ReturnType<typeof ingest>>>){
   try{
     const secret=process.env.VIGIL_DEVICE_SECRET
     if(!secret||!process.env.VIGIL_OWNER_UID)throw new Failure(503,'Device configuration unavailable')
     const hash=(v:string)=>createHash('sha256').update(v).digest()
     if(!timingSafeEqual(hash(secret),hash(r.headers.get('x-device-secret')??'')))throw new Failure(401,'Invalid device identity')
-    return json(await ingest(store,parseBatch(await body(r))))
+    const batch=parseBatch(await body(r))
+    if(accept)return json(await accept(batch))
+    if(observe){
+      try{await observe(batch)}
+      catch(e){console.warn('[VIGIL-SHADOW] Failed:',e instanceof Error?e.message:'Unknown error')}
+    }
+    return json(await ingest(store,batch))
   }catch(e){return failed(e)}
 }
 export async function ownerRoute(r:Request,action:string,store:Store=firebaseStore,auth=verify){
   try{
     await owner(r,auth)
+    if(process.env.VIGIL_LOCAL_PILOT==='1' &&
+       !process.env.VERCEL && action!=='status')
+      throw new Failure(409,'Owner changes disabled during local pilot')
     const query=new URL(r.url).searchParams
     if(action==='status' && query.get('view')==='history')return json(await readCalibrations())
     const selected=query.get('session')
@@ -82,4 +92,40 @@ export async function exportRoute(r:Request,session:string){
     })
     return new Response(stream,{headers:{...headers,'Content-Type':'text/csv','Content-Disposition':`attachment; filename="telemetry-${session}.csv"`}})
   }catch(e){return failed(e)}
+}
+
+export async function localCommandRoute(
+  r: Request,
+  auth = verify
+) {
+  try {
+    await owner(r, auth)
+
+    if (
+      process.env.VERCEL ||
+      process.env.VIGIL_LOCAL_PILOT !== '1' ||
+      process.env.VIGIL_LOCAL_AUTO !== '1' ||
+      process.env.VIGIL_LOCAL_MANUAL !== '1'
+    ) throw new Failure(409,'Local commands disabled')
+
+    const data = await body(r)
+    object(data, 'mode')
+
+    check(
+      typeof data.mode === 'string' &&
+      ['auto','off','freshen'].includes(data.mode),
+      'Invalid mode'
+    )
+
+    const key = r.headers.get('idempotency-key') ?? ''
+
+    check(
+      /^[a-zA-Z0-9_-]{1,128}$/.test(key),
+      'Idempotency-Key required'
+    )
+
+    return json(await localPilotCommand(data,key))
+  } catch(e) {
+    return failed(e)
+  }
 }

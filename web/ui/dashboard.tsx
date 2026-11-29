@@ -10,7 +10,15 @@ import { Icon } from './icon'
 import { modes, reasons, recentRows, statusOf } from './state'
 
 type Mode=keyof typeof modes
-export function FanControl({enabled}: {enabled:boolean}) {
+export function FanControl({
+  enabled,
+  endpoint = '/api/command',
+  local = false
+}: {
+  enabled: boolean
+  endpoint?: string
+  local?: boolean
+}) {
   const {latest,requested,now,api}=useVigil()
   const [sending,setSending]=useState(false)
   const [pending,setPending]=useState<{mode:Mode,seq:number,boot:string,until:number}|null>(null)
@@ -18,14 +26,14 @@ export function FanControl({enabled}: {enabled:boolean}) {
   const [failed,setFailed]=useState<{mode:Mode,key:string}|null>(null)
   const updated=!!pending && !!latest && (latest.boot_id!==pending.boot || latest.sample.seq>pending.seq)
   const waiting=pending && !updated && now<pending.until
-  const expired=requested?.mode==='freshen' && requested.expires<=now
+  const expired=requested?.mode==='freshen' && requested.expires>0 && requested.expires<=now
   const actual=enabled && latest ? latest.sample : null
 
   async function send(mode:Mode,key:string=crypto.randomUUID()) {
-    if(sending)return
+    if(sending || (local && !enabled && mode!=='off'))return
     setSending(true);setError('');setFailed(null)
     try {
-      await api('/api/command',{mode},key)
+      await api(endpoint,{mode},key)
       setPending({mode,seq:latest?.sample.seq??0,boot:latest?.boot_id??'',until:Date.now()+15000})
     } catch {
       setError('The command could not be confirmed. The next device report shows the actual fan state.')
@@ -44,13 +52,13 @@ export function FanControl({enabled}: {enabled:boolean}) {
       <div className="segmented" aria-label="Request fan mode">
         {(Object.entries(modes) as [Mode,string][]).map(([mode,label])=>
           <button type="button" key={mode} aria-pressed={!expired && requested?.mode===mode}
-            disabled={sending} onClick={()=>void send(mode)}>{label}</button>)}
+            disabled={sending || (local && !enabled && mode!=='off')} onClick={()=>void send(mode)}>{label}</button>)}
       </div>
       <p className="support" role="status">{sending?'Sending request…':waiting?`${modes[pending.mode]} requested. Waiting for device telemetry.`
         :pending&&!updated?'No newer device report yet.'
         :pending?'New device report received. See the actual state.':''}</p>
       {error && <div role="alert" className="notice">{error}{' '}
-        {failed && <button className="button compact" onClick={()=>void send(failed.mode,failed.key)}>Retry command</button>}
+        {failed && <button className="button compact" disabled={sending || (local && !enabled && failed.mode!=='off')} onClick={()=>void send(failed.mode,failed.key)}>Retry command</button>}
       </div>}
     </div>
   </section>
@@ -70,7 +78,13 @@ function Portrait() {
   </figure>
 }
 
-export function Dashboard() {
+export function Dashboard({
+  localPreview = false,
+  localCommands = false
+}: {
+  localPreview?: boolean
+  localCommands?: boolean
+} = {}) {
   const {latest, recent, now, connected, liveReady, liveError, lastValid, calibrating} = useVigil()
   const view = statusOf(latest, now, connected && liveReady && !liveError)
   const rows = useMemo(() => recentRows(recent, latest), [recent, latest])
@@ -117,12 +131,26 @@ export function Dashboard() {
           <small>{projection===null?'Forecast unavailable':forecastMethod+' prediction'}</small></div>
           <p><Reading value={projection}>{projection===null?'—':Math.round(projection)}</Reading> <small>ppm</small></p></div>
       </section>
-      <FanControl enabled={view.deviceLive}/>
+      {localPreview && !localCommands ? (
+        <section className="fan-section">
+          <div>
+            <p className="eyebrow">Local telemetry preview</p>
+            <h2>Fan {view.deviceLive && latest
+              ? latest.sample.fan_on ? 'on' : 'off'
+              : 'state unavailable'}</h2>
+            <p>Reported device state. Local manual commands are disabled.</p>
+          </div>
+        </section>
+      ) : <FanControl
+        enabled={view.deviceLive}
+        local={localPreview}
+        endpoint={localPreview ? '/api/local-command' : '/api/command'}
+      />}
       <section className="responses card">
         <h2>Sensor response</h2>
         {[
           {label:'Fumes', source:'MQ135 gas response', status:view.fumes, icon:'air' as const},
-          {label:'Dust', source:provisionalDust?'Provisional optical reference':'Sharp optical response', status:dust, icon:'dust' as const},
+          {label:'Dust', source:(provisionalDust?'Provisional optical reference':'Sharp optical response')+(view.opticalHeld?' - Last reported':''), status:dust, icon:'dust' as const},
         ].map(sensor=><div className="response-row" key={sensor.label}>
           <span className="sensor-icon"><Icon name={sensor.icon}/></span>
           <div><h3>{sensor.label}</h3><small>{sensor.source}</small></div>

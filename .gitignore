@@ -8,3 +8,15 @@ __pycache__/
 .vercel/
 firmware/build/
 firmware/VigilV2/site_config.h
+
+
+# VIGIL local development and security exclusions
+*.bak
+*.bak.*
+*.pre-*
+*.key
+*.pfx
+*.p12
+.next-*/
+firmware/VigilV2/site_config.h.*
+VIGIL_Reliability_Test_*.txt

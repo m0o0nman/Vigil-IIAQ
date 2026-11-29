@@ -101,7 +101,7 @@ export function decision(cmd:Command,latest:Result|null,now:number,eligible:bool
   if(!eligible||!latest?.sample.scd40.control_fresh)return {mode:'off',fan_cmd:'off',fan_seconds:0,reason:'stale_or_replay'}
   if(cmd.mode==='off')return {mode:'off',fan_cmd:'off',fan_seconds:0,reason:'owner_off'}
   if(cmd.mode==='freshen'){
-    const seconds=Math.max(0,Math.floor((cmd.expires-now)/1000))
+    const seconds=cmd.expires===0?10:Math.max(0,Math.floor((cmd.expires-now)/1000))
     return seconds?{mode:'freshen',fan_cmd:'on',fan_seconds:seconds,reason:'owner_freshen'}:
       {mode:'off',fan_cmd:'off',fan_seconds:0,reason:'freshen_expired'}
   }

@@ -27,7 +27,7 @@ static char bootId[33], setupNonce[33];
 static WebServer portal(80);
 static DNSServer dns;
 static bool serving=false, credentialsChanged=false;
-static const unsigned batchSize=10;
+static const unsigned batchSize=20;
 static Record batch[batchSize];
 
 static bool transfer(char* dest,size_t capacity,const String& value) {
@@ -125,18 +125,264 @@ static void encode(JsonObject o,const Record& r) {
   o["local_override"]=strcmp(r.fan.reason,"backend") && strcmp(r.fan.reason,"no_command");
 }
 
-static bool upload() {
+static WiFiClientSecure tls;
+static HTTPClient http;
+
+static void closeTransport() {
+  http.setReuse(false);
+  tls.stop();
+  http.end();
+}
+
+static uint32_t usbHeartbeatAt = 0;
+static bool usbHeartbeatSeen = false;
+
+static void markUsbReady() {
+  usbHeartbeatAt = millis();
+  usbHeartbeatSeen = true;
+}
+
+static bool usbBridgeReady() {
+  return usbHeartbeatSeen &&
+         millis()-usbHeartbeatAt < 20000UL;
+}
+
+static bool pollSerialControl() {
+  static char line[32];
+  static size_t used = 0;
+  static bool overflow = false;
+
+  bool provision = false;
+  unsigned budget = 1024;
+
+  while (budget-- && Serial.available()) {
+    int c = Serial.read();
+
+    if (c < 0) break;
+    if (c == '\r') continue;
+
+    // Preserve the manual provisioning command.
+    if (used == 0 && !overflow && c == 'P') {
+      provision = true;
+      continue;
+    }
+
+    if (c == '\n') {
+      line[used] = '\0';
+
+      if (!overflow &&
+          !strcmp(line,"@VIGIL-USB-READY")) {
+        markUsbReady();
+      }
+
+      used = 0;
+      overflow = false;
+      continue;
+    }
+
+    if (used < sizeof(line)-1)
+      line[used++] = (char)c;
+    else
+      overflow = true;
+  }
+
+  return provision;
+}
+
+static void applyFanLease(
+    const char* transport,
+    bool eligible,
+    const Record& record,
+    const Lease& next,
+    bool usable
+) {
+  const uint32_t now = millis();
+
+  const bool recordFresh =
+    now-record.at <= 15000UL;
+
+  const bool co2Fresh =
+    record.scd.valid &&
+    now-record.scd.at <= 15000UL;
+
+  const bool bounded =
+    next.duration > 0 &&
+    next.duration <= 10000UL;
+
+  const bool applied =
+    eligible &&
+    recordFresh &&
+    co2Fresh &&
+    usable &&
+    bounded &&
+    next.on &&
+    next.active(now);
+
+  setLease(applied ? next : Lease{});
+
+  const uint32_t remaining =
+    applied ? next.duration-(now-next.start) : 0;
+
+  Serial.printf(
+    "[VIGIL-FAN-LEASE] Transport=%s Seq=%llu Eligible=%d CO2Fresh=%d Usable=%d AppliedOn=%d RemainingMs=%u\n",
+    transport,
+    (unsigned long long)record.seq,
+    (int)eligible,
+    (int)co2Fresh,
+    (int)usable,
+    (int)applied,
+    (unsigned)remaining
+  );
+}
+
+static bool usbUpload(
+    const String& body,
+    unsigned count,
+    bool eligible
+) {
+
+  if (!count || body.length() > 32768)
+    return false;
+
+  String frame;
+
+  if (!frame.reserve(body.length()+14))
+    return false;
+
+  frame = "\n@VIGIL-DATA ";
+  frame += body;
+  frame += '\n';
+
+  if (frame.length() != body.length()+14)
+    return false;
+
+  const uint64_t expected = batch[count-1].seq;
+  const uint32_t sent = millis();
+
+  Serial.printf(
+    "[VIGIL-USB] Sending %u records\n",
+    count
+  );
+
+  size_t written = Serial.write(
+    (const uint8_t*)frame.c_str(),
+    frame.length()
+  );
+
+  if (written != frame.length())
+    return false;
+
+  const char prefix[] = "@VIGIL-ACK ";
+  constexpr size_t prefixLength = sizeof(prefix)-1;
+
+  char line[524];
+  size_t used = 0;
+  bool overflow = false;
+
+  const uint32_t waiting = millis();
+
+  while (millis()-waiting < 10000UL) {
+
+    while (Serial.available() &&
+           millis()-waiting < 10000UL) {
+
+      int c = Serial.read();
+
+      if (c < 0)
+        break;
+
+      if (c == '\r')
+        continue;
+
+      if (c != '\n') {
+        if (used < sizeof(line)-1)
+          line[used++] = (char)c;
+        else
+          overflow = true;
+
+        continue;
+      }
+
+      line[used] = '\0';
+
+      if (!overflow &&
+          !strcmp(line,"@VIGIL-USB-READY")) {
+        markUsbReady();
+      }
+
+      if (!overflow &&
+          used > prefixLength &&
+          !strncmp(line,prefix,prefixLength)) {
+
+        Lease next{};
+        bool usable = false;
+
+        if (parseReply(
+              line+prefixLength,
+              used-prefixLength,
+              bootId,
+              expected,
+              sent,
+              next,
+              usable
+            )) {
+
+          portENTER_CRITICAL(&dataMux);
+
+          backlog.ack(expected);
+          unsigned remaining = backlog.size;
+
+          portEXIT_CRITICAL(&dataMux);
+
+          Serial.printf(
+            "[VIGIL-USB-ACK] Accepted=%llu Remaining=%u TotalMs=%u\n",
+            (unsigned long long)expected,
+            remaining,
+            millis()-sent
+          );
+
+          applyFanLease(
+            "USB",
+            eligible,
+            batch[count-1],
+            next,
+            usable
+          );
+
+          return true;
+        }
+
+        Serial.println(
+          "[VIGIL-USB] Invalid or stale ACK ignored"
+        );
+      }
+
+      used = 0;
+      overflow = false;
+    }
+
+    delay(10);
+  }
+
+  Serial.println(
+    "[VIGIL-USB] ACK timeout; records retained"
+  );
+
+  return false;
+}
+
+static bool upload(bool viaUsb=false) {
   portENTER_CRITICAL(&dataMux);
   unsigned count=backlog.copy(batch,batchSize);
   bool tailAtCopy=count==backlog.size;
   uint32_t drops=backlog.dropped;
   portEXIT_CRITICAL(&dataMux);
-  if (!count) return true;
-  if (strncmp(INGEST_URL,"https://",8) || !ROOT_CA[0] || !settings.secret[0]) return false;
+  if (!count) { Serial.println("[VIGIL-DIAG] Queue empty"); return true; }
+  if (!viaUsb && (strncmp(INGEST_URL,"https://",8) || !ROOT_CA[0] || !settings.secret[0])) { Serial.println("[VIGIL-DIAG] Missing network configuration"); return false; }
 
   JsonDocument payload;
   bool eligible=tailAtCopy && millis()-batch[count-1].at<=5000;
-  payload["command_eligible"]=eligible;
+  Serial.printf("[VIGIL-QUEUE] First=%llu Last=%llu Eligible=%d Age=%u Drops=%u\n", (unsigned long long)batch[0].seq, (unsigned long long)batch[count-1].seq, eligible, millis()-batch[count-1].at, drops); payload["command_eligible"]=eligible;
   payload["boot_id"]=bootId; payload["dropped_total"]=drops;
   if (savedAnchor) {
     JsonObject a=payload["legacy_mq_reference"].to<JsonObject>();
@@ -148,31 +394,75 @@ static bool upload() {
   for(unsigned i=0;i<count;++i) encode(records.add<JsonObject>(),batch[i]);
   String body;
   if (payload.overflowed() || !serializeJson(payload,body) || body.length()!=measureJson(payload)) return false;
-  WiFiClientSecure tls;
-  tls.setCACert(ROOT_CA);
-  HTTPClient http;
-  http.setConnectTimeout(5000); http.setTimeout(5000); http.useHTTP10(true);
-  if (!http.begin(tls,INGEST_URL)) return false;
+
+  if (viaUsb) return usbUpload(body,count,eligible);
+  Serial.printf("[VIGIL-DIAG] Uploading %u records\n", count); bool alreadyConnected = tls.connected();
+  if (!alreadyConnected) tls.setCACert(ROOT_CA);
+
+  http.useHTTP10(false);
+  http.setReuse(true);
+  http.setConnectTimeout(5000);
+  http.setTimeout(25000);
+
+  Serial.printf(
+    "[VIGIL-CONNECTION] ExistingTLS=%d RSSI=%d dBm\n",
+    alreadyConnected,
+    WiFi.RSSI()
+  );
+  if (!http.begin(tls,INGEST_URL)) { Serial.println("[VIGIL-DIAG] HTTPS begin failed"); return false; }
   http.addHeader("Content-Type","application/json");
   http.addHeader("X-Device-Secret",settings.secret);
   uint32_t sent=millis();
-  int status=http.POST(body);
-  if (status!=200) return false;
-  int length=http.getSize();
-  if (length<=0 || length>512) return false;
+  int status=http.POST(body); Serial.printf("[VIGIL-DIAG] HTTP status=%d\n", status); if(status<0) Serial.println(http.errorToString(status));
+  if (status!=200) {
+    if (status<0) {
+        char error[256] = {};
+        int tlsError = tls.lastError(error, sizeof(error));
+        Serial.printf("[VIGIL-TLS] Error=%d Message=%s\n", tlsError, error);
+
+        Serial.printf(
+          "[VIGIL-NET-ERROR] WiFi=%d RSSI=%d Heap=%u\n",
+          (int)WiFi.status(),
+          WiFi.RSSI(),
+          (unsigned)ESP.getFreeHeap()
+        );
+    }
+    return false;
+}
+  int length=http.getSize(); Serial.printf("[VIGIL-ACK] ResponseLength=%d UploadTime=%u ms\n", length, millis()-sent);
+  if (length<=0 || length>512) { Serial.println("[VIGIL-ACK] Invalid response length"); return false; }
   char response[513];
-  if (http.getStream().readBytes(response,length)!=(size_t)length) return false;
+  size_t got=http.getStream().readBytes(response,length); if (got!=(size_t)length) { Serial.printf("[VIGIL-ACK] Incomplete response: %u bytes\n",(unsigned)got); return false; }
   response[length]=0;
   Lease next{};
   bool usable=false;
   uint64_t ack=batch[count-1].seq;
-  if (!parseReply(response,length,bootId,ack,sent,next,usable)) return false;
+  if (!parseReply(response,length,bootId,ack,sent,next,usable)) { Serial.println("[VIGIL-ACK] Reply validation FAILED"); return false; }
+  http.end();
+
+  Serial.printf(
+    "[VIGIL-CONNECTION] KeptOpen=%d TotalMs=%u\n",
+    tls.connected(),
+    millis()-sent
+  );
+
   portENTER_CRITICAL(&dataMux);
   // A replay response may acknowledge storage but must never actuate the fan.
-  backlog.ack(ack);
+  backlog.ack(ack); unsigned remaining=backlog.size;
   portEXIT_CRITICAL(&dataMux);
-  if (eligible && millis()-batch[count-1].at<=15000 && usable && next.active(millis())) setLease(next);
-  else setLease({});
+  Serial.printf(
+    "[VIGIL-ACK] Accepted=%llu Remaining=%u\n",
+    (unsigned long long)ack,
+    remaining
+  );
+
+  applyFanLease(
+    "HTTPS",
+    eligible,
+    batch[count-1],
+    next,
+    usable
+  );
   return true;
 }
 
@@ -196,30 +486,109 @@ void networkWorker(void*) {
   configurePortal();
   uint32_t attempt=millis(),lastUpload=attempt;
   if (settings.ssid[0]) WiFi.begin(settings.ssid,settings.password);
-  bool wasOnline=false;
+  bool wasOnline=false; uint32_t lastDiag=0;
+
+  bool usbMode = false;
+  uint32_t lastHttpsProbe = millis()-30000UL;
   for (;;) {
     uint32_t now=millis();
+    if (now-lastDiag>=5000) { lastDiag=now; Serial.printf("[VIGIL-DIAG] WiFi=%d IP=%s UTC=%lld Heap=%u\n", (int)WiFi.status(), WiFi.localIP().toString().c_str(), (long long)time(nullptr), (unsigned)ESP.getFreeHeap()); } if (pollSerialControl()) {
+      Serial.println("[VIGIL] Manual provisioning requested");
+
+      settings.ssid[0] = '\0';
+
+      closeTransport();
+      WiFi.disconnect(false, false);
+
+      wasOnline = false;
+      setLease({});
+      startPortal();
+      continue;
+    }
+
     if (credentialsChanged) {
-      stopPortal(); WiFi.disconnect(); WiFi.begin(settings.ssid,settings.password);
+      closeTransport(); stopPortal(); WiFi.disconnect(); WiFi.begin(settings.ssid,settings.password);
       attempt=now; credentialsChanged=false; wasOnline=false;
     }
     if (WiFi.status()==WL_CONNECTED) {
       stopPortal();
-      if (!wasOnline) configTime(0,0,"pool.ntp.org","time.google.com");
-      wasOnline=true;
-      if (now-lastUpload>=5000 && time(nullptr)>0) {
-        // Drain backlogs faster than acquisition. Failures retry at normal cadence.
-        bool ok=upload();
-        if (!ok) setLease({});
-        portENTER_CRITICAL(&dataMux); bool behind=backlog.size>=batchSize; portEXIT_CRITICAL(&dataMux);
-        lastUpload=millis()-(ok && behind?5000:0);
+      if (!wasOnline) {
+        configTime(0,0,"pool.ntp.org","time.google.com");
+        lastHttpsProbe = millis()-30000UL;
       }
+      wasOnline=true;
+
     } else {
-      if (wasOnline) { attempt=now; wasOnline=false; setLease({}); }
+      if (wasOnline) { closeTransport(); attempt=now; wasOnline=false; setLease({}); }
       if (!serving && (!settings.ssid[0] || now-attempt>=30000)) startPortal();
       if (settings.ssid[0] && now-attempt>=30000) { WiFi.reconnect(); attempt=now; }
       if (serving) { dns.processNextRequest(); portal.handleClient(); }
     }
+    now = millis();
+
+    if (now-lastUpload >= 5000UL) {
+
+      uint32_t uploadStarted = millis();
+
+      bool wifiReady =
+        WiFi.status()==WL_CONNECTED &&
+        time(nullptr)>0;
+
+      bool bridgeReady = usbBridgeReady();
+
+      bool ok = false;
+
+      bool tryHttps = wifiReady &&
+        (!usbMode ||
+         !bridgeReady ||
+         now-lastHttpsProbe>=30000UL);
+
+      if (tryHttps) {
+
+        lastHttpsProbe = millis();
+
+        ok = upload(false);
+
+        if (ok) {
+          if (usbMode) {
+            Serial.println(
+              "[VIGIL-TRANSPORT] USB -> HTTPS"
+            );
+          }
+
+          usbMode = false;
+        } else {
+          closeTransport();
+          setLease({});
+        }
+      }
+
+      // Use USB when HTTPS is unavailable or failed.
+      if (!ok && usbBridgeReady()) {
+
+        if (!usbMode) {
+          Serial.println(
+            "[VIGIL-TRANSPORT] HTTPS -> USB"
+          );
+        }
+
+        usbMode = true;
+        ok = upload(true);
+      }
+
+      if (!ok) {
+        setLease({});
+      }
+
+      portENTER_CRITICAL(&dataMux);
+      bool behind = backlog.size>=5;
+      portEXIT_CRITICAL(&dataMux);
+
+      lastUpload = ok
+        ? (behind ? millis()-5000UL : uploadStarted)
+        : millis();
+    }
+
     delay(10);
   }
 }
