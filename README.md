@@ -12,13 +12,15 @@ flowchart LR
   E -->|"HTTPS authenticated ingest"| N["Next.js · validation, models and commands"]
   N -->|"Acknowledgment and command lease"| E
   N -->|"Atomic state and capture-minute history"| F["Firestore"]
-  F -->|"Revisioned live projection via backend"| R["Realtime Database"]
+  N -->|"Publish live projection after Firestore commit"| R["Realtime Database"]
   R -->|"Owner-only live subscription"| U["VIGIL dashboard"]
   U -->|"Owner commands, calibration and export"| N
   A["Firebase Authentication"] -->|"Owner identity"| U
   P["Offline Python · reference specs and golden vectors"] --> N
   E --> D["Fan driver"]
 ```
+
+The ESP32 uses a captive portal for Wi-Fi provisioning, then operates in station mode and posts telemetry to `/api/ingest` approximately every five seconds. Next.js route handlers run the models and return a time-limited fan command in the HTTPS response. The device applies its local CO₂ safety rule before driving the fan. The target Vercel project uses `web` as its root directory.
 
 The device preserves capture sequence, uptime and boot identity. A bounded RAM queue supports reconnect replay. Firestore commits the cursor, model state and history together, then RTDB publishes a revisioned live view. Retries repair projection failures. An older replay cannot issue a live fan lease. The browser uses Firebase Auth and presents backend results. Python is an offline tool. [Firmware wire contract](firmware/README.md) · [Backend durability and API](web/README.md)
 
@@ -33,6 +35,36 @@ The device preserves capture sequence, uptime and boot identity. A bounded RAM q
 | Collect and assess real experimental evidence | [Lab validation plan](docs/experimental_validation.md) |
 | Diagnose a failed setup or reading | [Troubleshooting](docs/troubleshooting.md) |
 | Review Phase 6 build attempts and release gates | [Verification record](docs/phase6_verification.md) |
+
+## Signal wiring
+
+The arrows show signal direction at the NodeMCU-32S. SDA and SCL form the SCD40 I²C bus at 100 kHz, address `0x62`. Both analog channels use the existing divider circuits. The firmware reconstructs sensor voltage as twice the voltage at the ESP32 pin.
+
+```mermaid
+flowchart LR
+  S["SCD40"] <-->|"SDA · GPIO21"| E["NodeMCU-32S"]
+  E -->|"SCL · GPIO22"| S
+  M["MQ135 AO"] --> MD["MQ135 voltage divider"]
+  MD -->|"GPIO34 · ADC1"| E
+  O["Sharp optical sensor"] -->|"Analog output"| SD["Sharp voltage divider"]
+  SD -->|"GPIO35 · ADC1"| E
+  E -->|"GPIO27 · active-high pulse"| L["Sharp LED interface"]
+  L --> O
+  E -->|"GPIO25 · active high"| D["Fan driver input"]
+  D --> F["Fan"]
+```
+
+The sketch establishes the signal mapping. Verify the supply rails, ground references, divider components and fan-driver ratings on the actual assembly before applying power. [Original firmware](inputs/code/VIGIL_Phase3_Fixed.ino) · [Wiring table and bench checks](docs/esp32_setup.md)
+
+## What the owner sees
+
+The ESP32 serves a Wi-Fi provisioning portal during setup. The monitoring and calibration screens run in the web app. The repository includes browser captures made with labelled synthetic telemetry. A capture of the firmware portal on physical hardware is still pending.
+
+![Room overview with CO₂ history, predicted CO₂ and device-reported ventilation state](docs/redesign-screenshots/dashboard-1440.png)
+
+![Calibration screen showing the measured window and distinct CO₂ sample count](docs/redesign-screenshots/calibration-1440.png)
+
+[Mobile monitor and screenshots of all six screens](docs/interface_redesign.md#screenshots)
 
 ## Hardware and software
 
