@@ -81,13 +81,15 @@ describe('durability and sequencing (mock storage)',()=>{
   })
 })
 describe('owner state',()=>{
-  it('limits freshen to its remaining lease, reports actual local overrides separately',async()=>{
+  it('renews persistent freshen, reports actual local overrides separately',async()=>{
     await ingest(db,batch(),1000);await ownerChange(db,'command',{mode:'freshen'},1000)
     const b=batch(2);Object.assign(b.records[0],{fan_on:false,local_override:true,fan_reason:'stale_co2'})
     const reply=await ingest(db,b,2000)
-    expect(reply.fan_cmd).toBe('on');expect(reply.fan_seconds).toBeLessThanOrEqual(9)
+    expect(reply.fan_cmd).toBe('on');expect(reply.fan_seconds).toBe(10)
     expect(db.view!.latest!.sample.local_override).toBe(true)
-    expect((await ingest(db,batch(3,12000),12000)).fan_cmd).toBe('off')
+    expect((await ingest(db,batch(3,12000),12000)).fan_cmd).toBe('on')
+    await ownerChange(db,'command',{mode:'off'},12500)
+    expect((await ingest(db,batch(4,13000),13000)).fan_cmd).toBe('off')
   })
   it('rejects unapproved versions and reloads approved version across cold start',async()=>{
     await ingest(db,batch(),1000)
@@ -112,7 +114,7 @@ it('does not renew a retried Freshen request after a mirror failure',async()=>{
   await expect(ownerChange(db,'command',{mode:'freshen'},1000,'same-key')).rejects.toThrow()
   db.failMirror=false
   const result=await ownerChange(db,'command',{mode:'freshen'},5010,'same-key')
-  expect(result).toEqual({mode:'freshen',expires:11000})
+  expect(result).toEqual({mode:'freshen',expires:0})
   await expect(ownerChange(db,'command',{mode:'off'},5010,'same-key')).rejects.toThrow('already used')
 })
 it('requires distinct fresh SCD readings; stale or replay batches cannot drive fan',async()=>{

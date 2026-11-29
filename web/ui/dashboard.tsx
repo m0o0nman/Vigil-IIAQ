@@ -18,7 +18,7 @@ export function FanControl({enabled}: {enabled:boolean}) {
   const [failed,setFailed]=useState<{mode:Mode,key:string}|null>(null)
   const updated=!!pending && !!latest && (latest.boot_id!==pending.boot || latest.sample.seq>pending.seq)
   const waiting=pending && !updated && now<pending.until
-  const expired=requested?.mode==='freshen' && requested.expires<=now
+  const expired=requested?.mode==='freshen' && requested.expires>0 && requested.expires<=now
   const actual=enabled && latest ? latest.sample : null
 
   async function send(mode:Mode,key:string=crypto.randomUUID()) {

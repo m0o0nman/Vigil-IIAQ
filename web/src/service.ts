@@ -45,7 +45,7 @@ export async function ingest(store:Store,b:Batch,now=Date.now()){
   const committed=await store.atomic(async tx=>{
     const control=await tx.read<Control>(viewPath)??emptyControl()
     const view=control.view
-    if(view.command.mode==='freshen' && view.command.expires<=now){
+    if(view.command.mode==='freshen' && view.command.expires>0 && view.command.expires<=now){
       view.command={mode:'off',expires:0};view.reason='freshen_expired';view.revision++
       storeControl(tx,control)
     }
@@ -161,7 +161,10 @@ export async function ownerChange(store:Store, action:string,input:Record<string
     if(action==='command'){
       check(typeof input.mode==='string'&&['auto','off','freshen'].includes(input.mode),'Invalid mode')
       const mode=input.mode as Mode
-      view.command={mode,expires:mode==='freshen'?now+10000:0}
+      view.command={mode,expires:0}
+      tx.put('system/fan-request',{
+        id,mode,issuedAt:now,expires:view.command.expires
+      })
       result=view.command
     }else if(action==='start'){
       if(view.calibration)throw new Failure(409,'Calibration already open')
