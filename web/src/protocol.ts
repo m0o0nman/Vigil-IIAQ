@@ -30,7 +30,7 @@ export function parseBatch(value:unknown):Batch {
     const a=b.legacy_mq_reference
     object(a,'model_sig r0 x0 t0 h0');check(uint(a.model_sig)&&numeric(a,'r0 x0 t0 h0'))
   }
-  check(Array.isArray(b.records)&&b.records.length>=1&&b.records.length<=10)
+  check(Array.isArray(b.records)&&b.records.length>=1&&b.records.length<=20)
   for(const [i,r] of b.records.entries()){
     object(r,'seq uptime_ms sharp mq135 mq_at_scd scd40 fan_on fan_reason local_override')
     check(uint(r.seq,Number.MAX_SAFE_INTEGER)&&r.seq>0&&uint(r.uptime_ms))
