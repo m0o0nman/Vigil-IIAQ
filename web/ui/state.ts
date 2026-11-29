@@ -3,7 +3,7 @@ import type { Result } from '../src/engine'
 import { co2Status, humidityStatus } from './bands'
 
 // Firmware freshness rules, inputs/code/VIGIL_Phase3_Fixed.ino:27,22,285–300.
-export const ages = { control: 15000, climate: 30000, mq: 1500, dust: 2500, inference: 20000 }
+export const ages = { control: 15000, climate: 30000, mq: 1500, mqReport: 10000, dust: 2500, inference: 20000 }
 const elapsed = (now: number, then: number) => (now - then) >>> 0
 export type Latest = Result & {boot_id: string, received_at: number, decision_reason: string}
 export type Requested = {mode:'auto'|'off'|'freshen', expires:number}
@@ -39,15 +39,18 @@ export function statusOf(latest: Latest | null, now: number, connected: boolean)
   const mq = sample?.mq135
   let fumes = 'Unavailable'
   let optical = 'Unavailable'
+  const dustAge = dust
+    ? elapsed(sample!.uptime_ms, dust.at_ms) + delay
+    : Infinity
   if (deviceLive && co2 !== null && latest && mq) {
     const gas = latest.gas?.status
     if (gas === 'BASELINE_REQUIRED') fumes = 'Needs calibration'
     else if (gas === 'WARMING_UP' || gas === 'VOTE_WARMUP') fumes = 'Warming up'
-    else if (mq.fresh && elapsed(sample!.uptime_ms, mq.at_ms) + delay <= ages.mq &&
+    else if (mq.valid && mq.fresh && elapsed(sample!.uptime_ms, mq.at_ms) <= ages.mq && elapsed(sample!.uptime_ms, mq.at_ms) + delay <= ages.mqReport &&
       latest.gas_ready && age <= ages.inference && latest.gas) fumes = latest.gas.alert ? 'Elevated' : 'Normal'
   }
   if (deviceLive && dust && latest) {
-    const liveDust = dust.fresh && elapsed(sample!.uptime_ms, dust.at_ms) + delay <= ages.dust
+    const liveDust = dust.valid && dust.fresh && dustAge <= ages.control
     if (liveDust && !latest.dust.ready) optical = 'Warming up'
     if (liveDust && latest.dust.ready) {
       const status = latest.dust.status
@@ -57,7 +60,7 @@ export function statusOf(latest: Latest | null, now: number, connected: boolean)
   }
   const occupancy = co2 !== null && latest?.occupancy_ready && !latest.occupancy?.outside &&
     typeof latest.occupancy?.even === 'number' && latest.occupancy.even >= 0 ? latest.occupancy.even : null
-  return { deviceLive, co2, co2Band:co2Status(co2), rh, temp, humidity:humidityStatus(rh), fumes, optical, occupancy,
+  return { deviceLive, co2, co2Band:co2Status(co2), rh, temp, humidity:humidityStatus(rh), fumes, optical, opticalHeld: optical !== 'Unavailable' && dustAge > ages.dust, occupancy,
     connection: !connected ? 'Connection lost' : !latest ? 'Waiting for device' : deviceLive ? 'Device online' : 'Device offline',
     observation: !latest ? 'Waiting for the first device reading.' : !deviceLive ? 'The device has stopped sending current readings.'
       : !scd?.valid ? 'The CO₂ sensor reported an unavailable reading.' : 'The last CO₂ observation is stale.' }
